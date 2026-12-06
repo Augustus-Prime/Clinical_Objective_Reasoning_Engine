@@ -1,17 +1,19 @@
 Markdown
 # Clinical Transcript & Pedagogical Analytics Pipeline
 
-An automated, privacy-first clinical transcription and analysis pipeline. This system accepts raw multi-speaker medical audio files, creates timestamps and diarizes speakers, scrubs Protected Health Information (PHI) entirely on a local machine, and builds structured pedagogical data logs for educational review.
+An automated clinical transcription and analysis pipeline. It accepts multi-speaker medical audio, creates timestamps and diarized transcripts, and locally redacts detected person names from transcript text. Name redaction alone is not full PHI de-identification and does not de-identify the source audio.
 
 ---
 
-## 🏗️ Core Pipeline Architecture
-The pipeline transitions raw audio records safely through four progressive stages:
+## 🏗️ Core Preprocessing Flow
+The preprocessing runner transitions source audio through four ordered stages:
 
-1. **Simulation Engine (`generate_mock_data.py`):** Simulates synthetic, edge-case conversation transcripts containing complex formatting and diverse PHI profiles to test downstream systems without exposure risks.
-2. **Transcription & Diarization (`transcribe.py`):** Leverages **WhisperX** to isolate multi-speaker speech boundaries and outputs aligned transcripts.
-3. **Local PHI De-Identification (`deidentify.py`):** Runs a local **Ollama** LLM instance to strip explicit identification markers (e.g., swapping names to `[STUDENT_1]`) directly in your hardware memory. No raw metrics leak outside.
-4. **Pedagogical Structuring (`event_generation.py`):** Evaluates cleaner text through **Claude 3.5 Sonnet** to extract precise educational micro-events, timeline logs, and instructional behaviors into structured JSON formats.
+1. **Transcription & diarization (`transcribe.py`):** Uses WhisperX to produce one timestamped, speaker-labeled JSON transcript per audio recording.
+2. **Recording consolidation (`merge_split_transcripts.py`):** Combines arbitrarily split recordings for each table and date into a table-day transcript, then archives the individual transcript files.
+3. **Local de-identification (`deidentify.py`):** Uses GLiNER locally to redact detected person names in full-session transcript segments.
+4. **Syllabus sessionization (`map_to_class_session.py`):** Uses the course syllabus and transcript content to assign or split table-day transcripts into class-session files.
+
+Event analysis and taxonomy reporting are separate downstream workflows; they are not run by the preprocessing command.
 
 ---
 
@@ -23,19 +25,17 @@ Your project directory layout must follow this exact alignment rule:
 ├── data/
 │   ├── raw_audio/                   # Drop your source files here (*.mp3, *.m4a, *.wav)
 │   ├── synthetic_transcripts/       # Populated automatically by the simulation script
-│   ├── deidentified_transcripts/   # Local LLM outputs with safe speaker labels
+│   ├── deidentified_transcripts/   # Local transcript outputs with detected names redacted
 │   └── event_transcripts/           # Final structured pedagogical JSON analytics
 ├──generate_mock_data.py          # Synthetic dataset simulation
-├──transcribe.py         # WhisperX execution engine
-├──deidentify.py         # Local Ollama scrubbing routine
+├──transcribe.py         # WhisperX transcription and diarization
+├──deidentify.py         # Local GLiNER name redaction
 ├──event_generation.py      # Anthropic analytical log construction
 ├── requirements.txt                 # Frozen dependency configuration
 └── README.md                        # Documentation guide
 ⚙️ Prerequisites & Infrastructure Requirements
 💻 Hardware Requirements
-GPU Acceleration: Running Speaker Diarization locally via WhisperX requires a dedicated NVIDIA GPU with active CUDA capabilities.
-
-CPU Fallback: While CPU execution is technically possible, execution speeds are extremely limited. For environments lacking a strong dedicated local GPU, execute the processing chain using a cloud compute environment like Google Colab.
+The current transcription script requires an NVIDIA GPU with CUDA and exits if CUDA is unavailable. A CPU fallback is not implemented. Do not send sensitive audio to a cloud runtime unless that service and workflow have been approved for the data.
 
 🔑 External Access & Secret Credentials
 Before initializing runtime operations, you must secure the following accounts:
@@ -56,50 +56,38 @@ HF_TOKEN="your-huggingface-read-token-here"
 
 🚀 Setup & Operational Installation
 1. Environment & Package Installation
-Initialize your execution setup by binding the exact component versions:
+Install the project's pinned dependencies from `requirements.txt`:
 
 Bash
 # Verify your local environment links to a valid Python installation, then install requirements:
 pip install -r requirements.txt
-Create a file named requirements.txt containing these explicit pins:
 
-Plaintext
-anthropic==0.116.0
-ollama==0.6.2
-torch==2.12.1
-whisperx==3.8.6
-
-2. Configure Your Local Machine for Anonymization
-Download and launch your target local framework instance to keep patient assets enclosed safely within local storage:
-
-Bash
-# 1. Download Ollama from [https://ollama.com](https://ollama.com)
-# 2. Open your terminal shell and retrieve the Llama3 engine locally:
-ollama run llama3
+2. Configure local transcription
+WhisperX speaker diarization requires a CUDA-capable NVIDIA GPU and a Hugging Face token with access to the diarization models. Set `HF_TOKEN` in your environment before running preprocessing. GLiNER and the session-mapping embedding model run locally. Ollama is only needed for the separate downstream event-analysis workflow.
 🏃 Execution Commands
-Full Pipeline Run (Recommended)
-Launch the pipeline controller to run all scripts interactively from end-to-end:
-
-
-Executing Separate Component Scripts
-If you want to run stages manually step-by-step:
+Run the complete preprocessing flow from the repository root:
 
 Bash
-# Stage 1A: Generate Mock Test Materials
-python generate_mock_data.py
+python preprocess.py
 
-# Stage 2B: Audio Conversion, Timestamps, and Speaker Tracking
+The runner stops if a stage exits unsuccessfully or the de-identification stage reports any failed transcript, so sessionization does not proceed on incomplete de-identification output. Recoverable transcription issues (such as no speech detected) are recorded in a run-specific report under `data/preprocessing_reports/`; those recordings are skipped while other recordings continue.
+To run stages manually, use this order:
+
+Bash
+# Stage 1: Transcribe and diarize each audio recording
 python transcribe.py
 
-# Stage 3: Local PHI Scrubbing with Ollama
+# Stage 2: Consolidate recording splits by table and date
+python merge_split_transcripts.py
+
+# Stage 3: De-identify consolidated transcripts
 python deidentify.py
 
-# Stage 4: Anthropic Deep Pedagogical Analytics Engine
-python event_generation.py
+# Stage 4: Assign/split transcripts into syllabus class sessions
+python map_to_class_session.py
+
+# Optional: Generate synthetic test transcripts
+python generate_mock_data.py
 
 📊 Expected Data Outflows
-Upon operational completion, verify structural pipeline delivery targets across your directories:
-
-data/deidentified_transcripts/*_deidentified.json: Contains sanitized conversation trees containing unified speaker assignments (Participant_1, Participant_2) free of identity footprints.
-
-data/event_transcripts/*_events.json: Delivers an instructional matrix featuring categorized micro-events, teaching behavior breakdowns, and timeline indices.
+After preprocessing, verify the de-identified table-day transcripts under `data/deidentified_transcripts/` and syllabus-session outputs under `data/mapped_sessions/table_1..N/`. Event JSONs are produced by a separate downstream workflow.

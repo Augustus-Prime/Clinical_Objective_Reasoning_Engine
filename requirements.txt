@@ -1,4 +1,8 @@
 anthropic==0.116.0
+gliner==0.2.27
+numpy==2.2.2
 ollama==0.6.2
-torch==2.12.1
+pandas==2.2.3
+sentence-transformers==6.3.0
+torch==2.8.0
 whisperx==3.8.6
