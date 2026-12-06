@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """
 Stage 2 Analyzer Module
-Location: event_generation/stage2_analyzer.py
+Location: event_generation/event_analyzer.py
 
-Uses Ollama to generate full intake-compatible analysis objects, including
+Uses Azure OpenAI to generate full intake-compatible analysis objects, including
 both legacy tags (confidence_level, affective_tone) and rich faculty insights.
 """
 
+import os
 import re
 import json
 import sys
-import urllib.request
-import urllib.error
 from typing import Dict, List, Any
+from dotenv import load_dotenv
+from openai import AzureOpenAI
 
-OLLAMA_MODEL = "llama3"
-OLLAMA_URL = "http://localhost:11434/api/generate"
+# Load environment variables from .env file into os.environ
+load_dotenv()
+
+# Azure OpenAI Configuration
+AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT", "https://core-testing-pilot.openai.azure.com/")
+AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY", "")
+AZURE_DEPLOYMENT_NAME = os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-6-sol")
+AZURE_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", "2024-06-01")
 
 STAGE_2_PROMPT_TEMPLATE = """You are an expert medical educator evaluating a clinical group discussion.
 
@@ -34,12 +41,7 @@ Analyze the exchange and output a SINGLE RAW JSON object matching this exact sch
     "discussion_purpose": "<'Concept Building', 'Differential Diagnosis', or 'Treatment Planning'>",
     "cognitive_state": "<'Mastery', 'Partial Understanding', 'Misconception', or 'Complete Confusion'>",
     "understanding_score": <int 1-5>,
-    "confidence_level": "<'low', 'moderate', or 'high'>",
-    "affective_tone": "<'Neutral', 'Inquisitive', 'Hesitant', or 'Confident'>",
-    "evidence_strength": "<'weak', 'moderate', or 'strong'>",
-    "cognitive_trajectory": "<MUST BE A NON-EMPTY STRING, e.g. 'Initial Misconception -> Peer Correction -> Mastery' or 'Consistent Mastery'>",
     "key_misconception": "<Explicitly describe any medical error or anchoring bias mentioned. Write 'None' if no error occurred. DO NOT RETURN NULL.>",
-    "reasoning_breakthrough": "<Detail how peers or discussion resolved a misconception, or 'None' if not applicable>",
     "faculty_summary": "<1-2 sentence actionable takeaway for the instructor. MUST NOT BE EMPTY.>"
   }}
 }}
@@ -49,15 +51,14 @@ CRITICAL INSTRUCTIONS:
 2. NEVER leave 'cognitive_trajectory' or 'faculty_summary' as empty strings or null.
 3. Return ONLY raw JSON without markdown code blocks.
 """
+
 def parse_json_safely(raw_response: str) -> Dict[str, Any]:
     """Extracts valid JSON from raw LLM output even if surrounded by markdown or commentary."""
-    # Attempt 1: Direct JSON load
     try:
         return json.loads(raw_response)
     except json.JSONDecodeError:
         pass
 
-    # Attempt 2: Use Regex to extract outer {...} braces
     match = re.search(r"\{.*\}", raw_response, re.DOTALL)
     if match:
         try:
@@ -65,45 +66,47 @@ def parse_json_safely(raw_response: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             pass
 
-    # If both fail, raise exception to trigger the fallback response
     raise json.JSONDecodeError("Could not extract valid JSON from response", raw_response, 0)
+
 def analyze_exchange_cognition(
     dialogue_block: str, 
     clinical_terms: List[str], 
-    model: str = OLLAMA_MODEL
+    deployment_name: str = AZURE_DEPLOYMENT_NAME
 ) -> Dict[str, Any]:
-    """Sends exchange text to Ollama and returns full analysis payload."""
+    """Sends exchange text to Azure OpenAI and returns full analysis payload."""
+    if not AZURE_OPENAI_API_KEY:
+        print("[ERROR] AZURE_OPENAI_API_KEY environment variable is not set.", file=sys.stderr)
+        return _fallback_response("Missing AZURE_OPENAI_API_KEY environment variable")
+
     terms_str = ", ".join(clinical_terms) if clinical_terms else "None extracted"
     prompt = STAGE_2_PROMPT_TEMPLATE.format(
         clinical_terms=terms_str,
         dialogue_block=dialogue_block
     )
 
-    payload = {
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "format": "json"
-    }
-
-    req = urllib.request.Request(
-        OLLAMA_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
+    client = AzureOpenAI(
+        azure_endpoint=AZURE_OPENAI_ENDPOINT,
+        api_key=AZURE_OPENAI_API_KEY,
+        api_version=AZURE_API_VERSION,
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=45) as response:
-            res_data = json.loads(response.read().decode("utf-8"))
-            raw_response = res_data.get("response", "{}")
-            return parse_json_safely(raw_response)
+        response = client.chat.completions.create(
+            model=deployment_name,
+            messages=[
+                {"role": "system", "content": "You are an expert medical educator evaluating clinical discussions."},
+                {"role": "user", "content": prompt}
+            ],
+            response_format={"type": "json_object"},
+            ##temperature=0.1,
+        )
 
-    except urllib.error.URLError as e:
-        print(f"[ERROR] Could not connect to Ollama at {OLLAMA_URL}: {e}", file=sys.stderr)
-        return _fallback_response("Ollama connection error")
-    except json.JSONDecodeError:
-        print("[ERROR] Failed to parse JSON response from Ollama.", file=sys.stderr)
-        return _fallback_response("JSON parsing error")
+        raw_response = response.choices[0].message.content or "{}"
+        return parse_json_safely(raw_response)
+
+    except Exception as e:
+        print(f"[ERROR] Azure OpenAI request failed: {e}", file=sys.stderr)
+        return _fallback_response(f"Azure OpenAI error: {str(e)}")
 
 def _fallback_response(error_reason: str) -> Dict[str, Any]:
     return {
@@ -131,7 +134,7 @@ if __name__ == "__main__":
     )
     sample_terms = ["acute coronary syndrome", "troponin", "heart failure", "acute MI"]
 
-    print("\n[INFO] Testing Full Intake Stage 2 Analyzer...")
+    print("\n[INFO] Testing Stage 2 Analyzer with Azure OpenAI...")
     result = analyze_exchange_cognition(sample_dialogue, sample_terms)
     print("\n" + "="*60)
     print("STAGE 2 ANALYSIS RESULT (FULL INTAKE SCHEMA)")

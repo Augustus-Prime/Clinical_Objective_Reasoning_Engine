@@ -2,8 +2,7 @@ venv/
 *_raw.json
 *_deidentified.json
 .DS_Store
-*.env
-.env*
+.env
 
 # Ignore all files inside the Data directory
 Data/**/*
@@ -24,7 +23,4 @@ Data/**/*
 
 __pycache__/
 *.pyc
-
-# Local de-identification evaluation data can contain transcript text.
-data/deid_gold_eval_*/
 
